@@ -1,0 +1,209 @@
+o. ';
+  }
+  t += 'Controles: ' + items('#bar').join('. ') + '. Logo abaixo deles há uma caixa para escrever. ';
+  t += 'Você não precisa tocar em nada: eu estou sempre ouvindo. Quando eu estiver falando, comece com Briv para me interromper. Por exemplo: Briv, abra o PDF. Briv, foto da página. Briv, não entendi. ';
+  if (resumeMsg) t += resumeMsg;
+  status('Lendo a tela para você…');
+  await sayMine(t);
+  status('Estou ouvindo. Diga o que deseja, por exemplo “Briv, abra o PDF”.');
+}
+async function sayHelp(){ stopReading(); await sayMine('Você pode dizer: ' + [...document.querySelectorAll('#help li')].map(li=>li.textContent).join('. ')); }
+async function sayLib(){
+  stopReading();
+  const t = lib.length ? 'Seus textos: ' + [...lib].sort((a,b)=>b.at-a.at).map(x=>x.title).join(', ') + '. Diga abra e o nome do texto.' : 'Você ainda não tem textos salvos. Diga abra o PDF ou foto da página.';
+  status(t); await sayMine(t);
+}
+
+/* ---------- ajustes ---------- */
+function setRate(r, say){
+  rate = Math.round(Math.min(1.3, Math.max(0.6, r))*100)/100;
+  $('rate').value = rate; $('rateV').textContent = rate.toFixed(2).replace(/0$/,'').replace('.',',')+'×';
+  save(); if (say) status('Velocidade '+$('rateV').textContent+'.');
+}
+function setSize(v){ fs = +v; document.documentElement.style.setProperty('--fs', fs+'px'); $('size').value=fs; $('sizeV').textContent=fs; save(); }
+function storyChanged(){ if (doc){ doc.story = $('storyMode').checked; addToLib(); } }
+function openSample(story){
+  stopReading();
+  const id = story ? 'ex-historia' : 'ex-texto', x = lib.find(d=>d.id===id);
+  openDoc({id, title: story ? 'A casa no fim da rua (história de exemplo)' : 'Fotossíntese (texto de exemplo)', kind:'exemplo', paras: toParas(story?STORY:SAMPLE), story}, x ? x.pos : null);
+  $('readerSec').scrollIntoView({behavior: reduced?'auto':'smooth'});
+  play();
+}
+function saveCfg(){
+  cfg.anthropicKey = $('cfgKey').value.trim(); cfg.proxyUrl = $('cfgProxy').value.trim();
+  cfg.elevenKey = $('cfgEleven').value.trim(); cfg.elevenNarrator = $('cfgVN').value.trim() || CONFIG.elevenNarrator; cfg.elevenDialog = $('cfgVD').value.trim() || CONFIG.elevenDialog;
+  ls.set('briv-cfg', {anthropicKey:cfg.anthropicKey, proxyUrl:cfg.proxyUrl, elevenKey:cfg.elevenKey, elevenNarrator:cfg.elevenNarrator, elevenDialog:cfg.elevenDialog});
+  loadVoices(); status('Configurações salvas.');
+}
+
+
+/* ---------- modo conversa: voz em tempo real, com a esfera animada ---------- */
+let vOpen = false, vThinking = false, vLevel = 0, vPulse = 0, vRaf = 0, vHist = [];
+const vCv = $('orb'), vCtx = vCv.getContext('2d');
+function vCaption(t, who){ const c = $('vCap'); c.textContent = t || ''; c.dataset.who = who || ''; }
+let vLastState = '';
+function vMuteUi(){
+  const muted = !wantRec;
+  const st = muted ? 'Microfone desligado' : vThinking ? 'Pensando…' : speech.speaking ? 'Falando… toque na esfera para interromper' : 'Ouvindo… pode falar';
+  if (st === vLastState) return;
+  vLastState = st;
+  $('vMute').setAttribute('aria-pressed', muted);
+  $('vMute').setAttribute('aria-label', muted ? 'Microfone desligado. Toque para ligar' : 'Silenciar microfone');
+  $('vMute').classList.toggle('on', muted);
+  $('vState').textContent = st;
+}
+function openVoice(intro){
+  if (vOpen){ if (intro) return sayMine(intro); return; }
+  vOpen = true; vHist = []; vLastState = '';
+  $('voiceOv').classList.add('show'); document.body.style.overflow = 'hidden';
+  $('talkBtn').setAttribute('aria-expanded', 'true');
+  micOn(); vCaption('', '');
+  cancelAnimationFrame(vRaf); vLoop();
+  status('Modo conversa ligado. Pode falar.');
+  if (intro) return sayMine(intro);
+}
+function closeVoice(){
+  if (!vOpen) return;
+  vOpen = false; vThinking = false; stopReading();
+  $('voiceOv').classList.remove('show'); document.body.style.overflow = '';
+  $('talkBtn').setAttribute('aria-expanded', 'false');
+  cancelAnimationFrame(vRaf);
+  status('Modo conversa fechado. Eu continuo ouvindo: para me chamar, diga Briv.');
+  $('talkBtn').focus();
+}
+function vLoop(){
+  const dpr = Math.min(2, window.devicePixelRatio || 1), S = Math.round(vCv.clientWidth * dpr) || 300;
+  if (vCv.width !== S){ vCv.width = S; vCv.height = S; }
+  const W = S, c = vCtx, t = performance.now() / 1000;
+  const st = !wantRec && !speech.speaking ? 'mute' : vThinking ? 'think' : speech.speaking ? 'speak' : 'listen';
+  const tgt = st === 'speak' ? 0.55 + 0.45 * Math.abs(Math.sin(t * 6.1) * Math.sin(t * 2.3 + 1))
+            : st === 'think' ? 0.25 + 0.1 * Math.sin(t * 4)
+            : st === 'listen' ? 0.12 + vPulse : 0;
+  vLevel += (tgt - vLevel) * 0.12; vPulse *= 0.93;
+  const R = W / 2 * (0.80 + 0.14 * vLevel + 0.012 * Math.sin(t * 1.4));
+  const sp = (st === 'speak' ? 1.6 : st === 'think' ? 1.1 : 0.45) * (reduced ? 0.2 : 1);
+  c.clearRect(0, 0, W, W);
+  c.save(); c.beginPath(); c.arc(W / 2, W / 2, R, 0, Math.PI * 2); c.clip();
+  const g = c.createLinearGradient(0, W / 2 - R, 0, W / 2 + R);
+  g.addColorStop(0, '#C9973F'); g.addColorStop(0.45, '#E9CD8C'); g.addColorStop(1, '#FFF8EA');
+  c.fillStyle = g; c.fillRect(0, 0, W, W);
+  for (let i = 0; i < 3; i++){            // redemoinho dourado no alto
+    const a = -t * sp * 0.35 + i * 2.1, x = W / 2 + Math.cos(a) * R * 0.55, y = W / 2 - R * 0.5 + Math.sin(a * 1.2) * R * 0.18, r = R * 0.55;
+    const rg = c.createRadialGradient(x, y, 0, x, y, r); rg.addColorStop(0, 'rgba(178,128,40,.55)'); rg.addColorStop(1, 'rgba(178,128,40,0)');
+    c.fillStyle = rg; c.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  for (let i = 0; i < 7; i++){            // nuvens claras que se mexem
+    const a = t * sp * (0.22 + i * 0.06) + i * 2.4;
+    const x = W / 2 + Math.cos(a) * R * 0.6, y = W / 2 + R * 0.22 + Math.sin(a * 1.3) * R * 0.32, r = R * (0.34 + 0.08 * Math.sin(t * 0.8 + i));
+    const rg = c.createRadialGradient(x, y, 0, x, y, r); rg.addColorStop(0, 'rgba(255,255,255,.9)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = rg; c.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  c.restore();
+  vCv.style.opacity = st === 'mute' ? 0.4 : 1;
+  vMuteUi();
+  vRaf = requestAnimationFrame(vLoop);
+}
+const V_CMD = /\bpdf\b|arquivo|documento|pasta|\bfoto\b|camera|escane|colar|cole o texto|ler a tela|leia a tela|o que tem na tela|onde estou|biblioteca|meus (textos|livros)|^(ajuda|comandos)|o que posso (dizer|falar)|modo historia|narrador|historia de exemplo|texto de exemplo|^(abr\w*|abre)\b|^(continua\w*|continue|ler|leia|pausa\w*|pare|para|parar|espera|espere|repet\w*|repete|proximo|pular|avanc\w*|voltar|volta|volte|retoma\w*|parei)\b|devagar|mais rapido|microfone/;
+const V_DOC = /nao entendi|^(explica|explicar|explique|me explica)( isso| esse trecho| de novo| de outro jeito)?$|mais simples|^(da|de|me da) um exemplo|outro jeito/;
+async function voiceTurn(txt){
+  let n = norm(txt); if (WAKE_ANY.test(n)) n = n.replace(WAKE, '').trim();
+  if (!n) return;
+  vCaption(txt.trim(), 'eu');
+  if (/(sair|fechar|fecha|encerrar|terminar) (a |o )?(conversa|modo conversa)|^(sair|tchau|ate logo)$/.test(n)){ await sayMine('Até logo.'); return closeVoice(); }
+  if (cam || mode !== 'cmd' || V_CMD.test(n) || (doc && V_DOC.test(n))) return command(txt);
+  return chat(txt);
+}
+async function chat(q){
+  if (!aiReady()){
+    const m = 'Para conversar sobre qualquer assunto, a IA precisa ser ligada em Configurações. Mas eu já entendo os comandos, como abra o PDF, foto da página ou ler a tela.';
+    status(m); return sayMine(m);
+  }
+  vThinking = true; vCaption('', ''); status('Pensando…');
+  vHist.push({role:'user', content:q.slice(0, 800)}); vHist = vHist.slice(-12); if (vHist[0].role !== 'user') vHist.shift();
+  const ctx = doc ? doc.paras.slice(Math.max(0, p - 6), p + 3).map(x=>x.join(' ')).join('\n\n').slice(-6000) : '';
+  const sys = 'Você é a Briv IA, uma assistente de leitura e estudo que conversa por voz, em tempo real, com uma pessoa cega ou com baixa visão.\n'
+    + 'Responda como numa conversa falada, em português do Brasil: curto (até 60 palavras, a não ser que a pessoa peça mais), natural e caloroso.\n'
+    + 'A resposta será ouvida: nada de markdown, listas, emojis, símbolos ou abreviações.\n'
+    + 'Para ajudar a imaginar, use comparações com tato, som, cheiro, temperatura ou movimento, e não diga "veja" ou "observe".\n'
+    + 'Se a pessoa quiser uma ação do site, diga a frase do comando, por exemplo: diga abra o PDF, foto da página, continuar ou ler a tela.'
+    + (doc ? '\nA pessoa está lendo "' + (doc.title || 'um texto') + '". Trecho perto de onde ela parou:\n' + ctx : '');
+  try{
+    const a = await claudeMsgs(vHist, sys, 400);
+    vHist.push({role:'assistant', content:a}); vThinking = false;
+    status(a); await sayMine(a);
+  }catch(e){ vHist.pop(); vThinking = false; vCaption('', ''); aiErr(e); }
+}
+$('talkBtn').onclick = ()=> openVoice('Modo conversa ligado. Pode falar.');
+$('vClose').onclick = closeVoice;
+$('vMute').onclick = ()=>{ if (wantRec){ micOff(); speech.stop(); } else micOn(); vLastState = ''; vMuteUi(); };
+vCv.onclick = ()=>{ if (speech.speaking){ stopReading(); vCaption('', ''); status('Interrompido. Pode falar.'); } };
+document.addEventListener('keydown', e=>{ if (vOpen && e.key === 'Escape') closeVoice(); });
+
+/* ---------- eventos ---------- */
+$('playBtn').onclick = ()=> playing ? (stopReading(), status('Pausado.')) : play();
+$('prevBtn').onclick = ()=>{ stopReading(); setPos(Math.max(0, s===0 ? p-1 : p), 0); play(); };
+$('exBtn').onclick = ()=> explain('outro');
+$('exAgain').onclick = ()=>{ if (lastEx){ stopReading(); sayMine(lastEx); } };
+$('exSimpler').onclick = ()=> explain('simples');
+$('exExample').onclick = ()=> explain('exemplo');
+$('micBtn').onclick = ()=> wantRec ? (micOff(), status('Microfone desligado.')) : (micOn() && status('Microfone ligado. Estou ouvindo.'));
+$('startBtn').onclick = start;
+$('yesBtn').onclick = ()=> answer(true);
+$('noBtn').onclick = ()=> answer(false);
+$('screenBtn').onclick = readScreen;
+$('pickBig').onclick = ()=>{ const a = tapAction; closePick(); speech.stop(); a && a(); };
+$('pickCancel').onclick = ()=>{ closePick(); speech.stop(); status('Cancelado.'); };
+$('camShot').onclick = ()=> snapCamera();
+$('camClose').onclick = ()=>{ closeCamera(); speech.stop(); status('Câmera fechada.'); };
+$('cmdF').addEventListener('submit', e=>{ e.preventDefault(); const v=$('cmd').value; $('cmd').value=''; stopReading(); command(v); });
+$('reader').addEventListener('click', e=>{
+  if (playing){ stopReading(); status('Pausado. Pode falar.'); return; }
+  const sp = e.target.closest('span[data-p]'); if (!sp) return;
+  setPos(+sp.dataset.p, +sp.dataset.s, false); play();
+});
+$('lib').addEventListener('click', e=>{ const b = e.target.closest('button[data-id]'); if (!b) return; const x = lib.find(d=>d.id===b.dataset.id); if (x) openLib(x, false); });
+$('pauseMode').onchange = e=>{ pauseMode = e.target.checked; save(); };
+$('storyMode').onchange = storyChanged;
+$('rate').oninput = e=> setRate(+e.target.value);
+$('size').oninput = e=> setSize(e.target.value);
+$('voiceN').onchange = $('voiceD').onchange = savePrefs;
+$('voiceTest').onclick = async ()=>{ stopReading(); await speech.say([{text:'Olá, eu sou a Briv IA. É assim que eu narro as histórias.', id:'t1'}, {text:'E esta é a voz dos personagens.', id:'t2', dialog:true}]); };
+$('helpBtn').onclick = ()=>{ const h=$('help'), open = h.style.display!=='block'; h.style.display = open?'block':'none'; $('helpBtn').setAttribute('aria-expanded', open); };
+$('pasteBtn').onclick = ()=>{ $('pasteBox').style.display='block'; $('pasteTa').focus(); };
+$('pasteGo').onclick = ()=>{ const t=$('pasteTa').value.trim(); if(!t){ status('A caixa está vazia.'); return; } stopReading(); openDoc({title:t.split('\n')[0].slice(0,60), kind:'texto', paras:toParas(t)}, null); $('pasteBox').style.display='none'; play(); };
+$('sampleBtn').onclick = ()=> openSample(false);
+$('storyBtn').onclick = ()=> openSample(true);
+$('camBtn').onclick = ()=> openCamera(false);
+$('morePage').onclick = ()=> openCamera(true);
+$('folderBtn').onclick = pickFolder;
+$('cfgFolder').onclick = pickFolder;
+$('cfgSave').onclick = saveCfg;
+$('photoIn').onchange = e=>{ const f=e.target.files[0]; e.target.value=''; onPhoto(f, false); };
+$('pdfIn').onchange = e=>{ const f=e.target.files[0]; e.target.value=''; onPdf(f); };
+
+/* ---------- início ---------- */
+(async ()=>{
+  const pr = ls.get('briv-prefs', null);
+  if (pr){ pauseMode = pr.pauseMode!==false; $('pauseMode').checked = pauseMode; setRate(pr.rate||0.85); setSize(pr.fs||24); }
+  $('cfgKey').value = cfg.anthropicKey || ''; $('cfgProxy').value = cfg.proxyUrl || ''; $('cfgEleven').value = cfg.elevenKey || '';
+  $('cfgVN').value = cfg.elevenNarrator || ''; $('cfgVD').value = cfg.elevenDialog || '';
+  loadVoices();
+  if (!canFolder){ $('folderBtn').style.display = 'none'; $('cfgFolder').style.display = 'none'; $('folderInfo').textContent = 'Abrir PDFs só pela voz, a partir de uma pasta, funciona no Chrome ou Edge de computador.'; }
+  if (!SR) status('Toque em qualquer lugar da tela para começar. Aviso: este navegador não reconhece voz; para falar com a Briv IA, use o Chrome ou o Edge.');
+  lib = (await idb.get('lib')) || [];
+  folder = (await idb.get('folder')) || null;
+  if (folder) $('folderInfo').textContent = 'Pasta de livros: ' + folder.name;
+  const curId = ls.get('briv-cur', null);
+  const cur = lib.find(x=>x.id===curId) || [...lib].sort((a,b)=>b.at-a.at)[0];
+  if (cur){
+    openDoc({id:cur.id, title:cur.title, kind:cur.kind, paras:cur.paras, story:cur.story}, cur.pos);
+    resumeMsg = 'Você estava lendo ' + cur.title + '. Para seguir, diga continuar.';
+    waiting = true; ui();
+  }
+  drawLib(); ui(); micUi();
+})();
+}
+
+</script>
+</body>
+</html>
